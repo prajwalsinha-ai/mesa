@@ -695,6 +695,56 @@ def test_numpy_agent_dataset_other_attributes_of_a_tracked_class():
     assert weight.data[:, 0].tolist() == [500.0]
 
 
+def test_numpy_agent_dataset_two_datasets_track_the_same_field():
+    """Two datasets tracking one field both hold the agents' values."""
+
+    class Cow(Agent):
+        def __init__(self, model, energy):
+            super().__init__(model)
+            self.energy = energy
+
+    model = Model(rng=1)
+    first = model.data_registry.track_agents_numpy(Cow, "first", "energy")
+    second = model.data_registry.track_agents_numpy(Cow, "second", "energy")
+    cows = list(Cow.create_agents(model, 3, [1.0, 2.0, 3.0]))
+
+    assert first.data[:, 0].tolist() == [1.0, 2.0, 3.0]
+    assert second.data[:, 0].tolist() == [1.0, 2.0, 3.0]
+
+    cows[0].energy = 10.0
+    assert first.data[:, 0].tolist() == [10.0, 2.0, 3.0]
+    assert second.data[:, 0].tolist() == [10.0, 2.0, 3.0]
+
+    # leaving one dataset leaves the other, and the attribute, working
+    second.remove_agent(cows[0])
+    assert cows[0].energy == 10.0
+    cows[0].energy = 11.0
+    assert first.data[:, 0].tolist() == [11.0, 2.0, 3.0]
+
+    # closing one dataset likewise
+    second.close()
+    assert cows[1].energy == 2.0
+    cows[1].energy = 12.0
+    assert first.data[:, 0].tolist() == [11.0, 12.0, 3.0]
+
+
+def test_numpy_agent_dataset_add_agent_twice_raises():
+    """Adding the same agent twice is refused instead of duplicating its row."""
+
+    class Cow(Agent):
+        def __init__(self, model, energy):
+            super().__init__(model)
+            self.energy = energy
+
+    model = Model(rng=1)
+    dataset = model.data_registry.track_agents_numpy(Cow, "cows", "energy")
+    cow = Cow(model, 4.0)
+    with pytest.raises(ValueError, match="already in dataset"):
+        dataset.add_agent(cow)
+    assert len(dataset) == 1
+    assert dataset.data[:, 0].tolist() == [4.0]
+
+
 def test_agent_with_a_numpy_dataset_can_be_removed_twice():
     """Removing a tracked agent twice works, as it does for any agent."""
 

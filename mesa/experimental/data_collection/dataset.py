@@ -548,8 +548,23 @@ class TableDataSet(BaseDataSet):
 
 
 def _attribute_key(attribute_name: str) -> str:
-    """Return the key under which an agent stores the dataset for an attribute."""
+    """Return the key under which an agent stores the datasets for an attribute."""
     return f"_mesa_numpy_{attribute_name}"
+
+
+def _attribute_entries(state: dict, key: str) -> tuple:
+    """Return the (dataset, column) entries an agent holds for an attribute.
+
+    Several datasets can track the same attribute of the same agent, so the
+    agent holds one entry per dataset. Older pickles hold a single entry
+    instead of a tuple of entries; normalise that here.
+    """
+    entries = state.get(key)
+    if entries is None:
+        return ()
+    if isinstance(entries, tuple) and entries and isinstance(entries[0], tuple):
+        return entries
+    return (entries,)
 
 
 class NumpyAgentDataSet[A: Agent](BaseDataSet):
@@ -610,10 +625,11 @@ class NumpyAgentDataSet[A: Agent](BaseDataSet):
         self._attribute_to_index: dict[str, int] = {
             attr: i for i, attr in enumerate(fields)
         }
-        # Each agent stores, per tracked attribute, the dataset that owns its row
-        # and the attribute's column. The accessors on the (shared) agent class
-        # resolve storage through it, so several models, a deepcopy, or datasets
-        # with different names never read each other's arrays.
+        # Each agent stores, per tracked attribute, one (dataset, column) entry
+        # for every dataset tracking it. The accessors on the (shared) agent
+        # class resolve storage through those entries, so several models, a
+        # deepcopy, or several datasets tracking the same attribute never read
+        # or overwrite each other's arrays.
         self._agent_entries = [
             (_attribute_key(attr), (self, j))
             for attr, j in self._attribute_to_index.items()
@@ -632,9 +648,8 @@ class NumpyAgentDataSet[A: Agent](BaseDataSet):
         # attribute.
         def getter(agent: A):
             state = agent.__dict__
-            try:
-                dataset, j = state[key]
-            except KeyError:
+            entries = _attribute_entries(state, key)
+            if not entries:
                 try:
                     return state[attribute_name]
                 except KeyError:
@@ -642,16 +657,18 @@ class NumpyAgentDataSet[A: Agent](BaseDataSet):
                         f"{type(agent).__name__!r} object has no attribute "
                         f"{attribute_name!r}"
                     ) from None
+            # Every entry holds the same value; the setter writes to all.
+            dataset, j = entries[0]
             return dataset._agent_data[state[dataset._index_in_table], j]
 
         def setter(agent: A, value):
             state = agent.__dict__
-            try:
-                dataset, j = state[key]
-            except KeyError:
+            entries = _attribute_entries(state, key)
+            if not entries:
                 state[attribute_name] = value
                 return
-            dataset._agent_data[state[dataset._index_in_table], j] = value
+            for dataset, j in entries:
+                dataset._agent_data[state[dataset._index_in_table], j] = value
 
         return getter, setter
 
@@ -685,27 +702,47 @@ class NumpyAgentDataSet[A: Agent](BaseDataSet):
             The index assigned to the agent
 
         Raises:
-            RuntimeError if the dataset has been closed.
+            RuntimeError: if the dataset has been closed.
+            ValueError: if the agent is already in the dataset.
 
         """
         self._check_closed()
+        if agent in self._agent_to_index:
+            raise ValueError("agent already in dataset")
         index = self._n_active
 
         # Expand if necessary
         if index >= self._agent_data.shape[0]:
             self._expand_storage()
 
-        # Store index and owning dataset on agent
+        # Capture current values before joining: a value set before the agent
+        # joined (for example before super().__init__()) is kept as a plain
+        # attribute, and a value already tracked by another dataset lives in
+        # that dataset's array. Either way the new row starts from it.
         state = agent.__dict__
+        current = {}
+        for attr in self._attribute_to_index:
+            if attr in state:
+                current[attr] = state.pop(attr)
+            else:
+                entries = _attribute_entries(state, _attribute_key(attr))
+                if entries:
+                    dataset, j = entries[0]
+                    current[attr] = dataset._agent_data[
+                        state[dataset._index_in_table], j
+                    ]
+
+        # Store index and owning dataset on agent, alongside any other
+        # dataset already tracking the same attribute.
         state[self._index_in_table] = index
         for key, entry in self._agent_entries:
-            state[key] = entry
+            entries = _attribute_entries(state, key)
+            if entry not in entries:
+                state[key] = (*entries, entry)
 
-        # A value set before the agent joined (for example before
-        # super().__init__()) is kept as a plain attribute; move it into the array.
         for attr, j in self._attribute_to_index.items():
-            if attr in state:
-                self._agent_data[index, j] = state.pop(attr)
+            if attr in current:
+                self._agent_data[index, j] = current[attr]
 
         # Update mappings
 
@@ -751,7 +788,17 @@ class NumpyAgentDataSet[A: Agent](BaseDataSet):
         state = agent.__dict__
         state.pop(self._index_in_table, None)
         for key, _ in self._agent_entries:
-            state.pop(key, None)
+            # Drop only this dataset's entry; another dataset tracking the
+            # same attribute keeps resolving through its own entry.
+            entries = tuple(
+                entry
+                for entry in _attribute_entries(state, key)
+                if entry[0] is not self
+            )
+            if entries:
+                state[key] = entries
+            else:
+                state.pop(key, None)
         self._n_active -= 1
 
     @property
@@ -813,6 +860,21 @@ class NumpyAgentDataSet[A: Agent](BaseDataSet):
         if self._closed:
             return
 
+        # Drop this dataset's entries from its agents, so a dataset still
+        # tracking the same attribute keeps resolving on its own.
+        for agent in self._index_to_agent.values():
+            state = agent.__dict__
+            state.pop(self._index_in_table, None)
+            for key, _ in self._agent_entries:
+                entries = tuple(
+                    entry
+                    for entry in _attribute_entries(state, key)
+                    if entry[0] is not self
+                )
+                if entries:
+                    state[key] = entries
+                else:
+                    state.pop(key, None)
         self._reset()
         # Remove properties from agent class once no open dataset relies on them
         for attr in self._attributes:
