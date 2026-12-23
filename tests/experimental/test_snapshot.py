@@ -150,6 +150,18 @@ def test_none_and_nan_are_missing(model):
     assert snapshot.column("wealth").to_pylist() == [None, None, 1]
 
 
+@pytest.mark.parametrize(
+    "value", [np.float16("nan"), np.float32("nan"), np.float64("nan")]
+)
+def test_numpy_nan_is_missing(model, value):
+    """NaN of any NumPy float type becomes a missing value, never NaN."""
+    model.share = value
+    dataset = ModelDataSet("stats", model, fields="share")
+    snapshot = dataset.take_snapshot(0)
+    assert snapshot.column("share").null_count == 1
+    assert snapshot.column("share").to_pylist() == [None]
+
+
 def test_missing_string_requires_none(model):
     """NaN is a float and cannot stand in for a missing string."""
     first, second, third = model.agents

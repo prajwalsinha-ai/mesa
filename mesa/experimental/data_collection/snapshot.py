@@ -229,7 +229,9 @@ def _array_from_python(values: Sequence) -> pa.Array:
             raise TypeError(_reason(error)) from None
     if _has_nan(array):
         # Only floats can be NaN. Asking Arrow for this on every column is slow.
-        array = pa.array(_name_enums(values), from_pandas=True)
+        # from_pandas turns float NaN into null, but leaves np.float32 and
+        # np.float16 NaN as literal NaN, so replace those explicitly.
+        array = _replace_nan(pa.array(_name_enums(values), from_pandas=True))
     return array
 
 
