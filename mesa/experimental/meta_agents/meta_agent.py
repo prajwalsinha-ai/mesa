@@ -128,7 +128,9 @@ def _build_meta_agent_class(
     Cached so that a name and base types always map to the same class: members
     of one group keep sharing one class after unpickling or deep-copying.
     """
-    bases = (MetaAgent, *mesa_agent_type)
+    # MetaAgent is always the first base, so a caller asking for it again
+    # (or repeating a class in the tuple) must not produce a duplicate base.
+    bases = tuple(dict.fromkeys((MetaAgent, *mesa_agent_type)))
     metaclass = prepare_class(new_agent_class, bases)[0]
     return _picklable_metaclass(metaclass)(
         new_agent_class,

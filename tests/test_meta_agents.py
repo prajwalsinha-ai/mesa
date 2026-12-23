@@ -10,7 +10,7 @@ from mesa import Agent, Model
 from mesa.discrete_space.cell_agent import CellAgent
 from mesa.discrete_space.grid import OrthogonalMooreGrid
 from mesa.experimental.meta_agents import MetaAgents
-from mesa.experimental.meta_agents.meta_agent import extract_class
+from mesa.experimental.meta_agents.meta_agent import MetaAgent, extract_class
 
 
 class CustomAgent(Agent):
@@ -54,6 +54,19 @@ def setup_agents():
     agent4.custom_attribute = "custom_value"
     agents = [agent1, agent2, agent3, agent4]
     return model, agents
+
+
+@pytest.mark.parametrize(
+    "mesa_agent_type", [MetaAgent, (Agent, Agent), (MetaAgent, Agent)]
+)
+def test_create_with_duplicate_base_class(setup_agents, mesa_agent_type):
+    """Asking for MetaAgent again, or repeating a base, does not crash."""
+    model, agents = setup_agents
+    team = model.meta_agents.create(
+        "DuplicateBaseTeam", agents[:2], mesa_agent_type=mesa_agent_type
+    )
+    assert isinstance(team, MetaAgent)
+    assert set(model.meta_agents.members_of(team)) == set(agents[:2])
 
 
 def test_create_records_attributes_and_methods(setup_agents):
