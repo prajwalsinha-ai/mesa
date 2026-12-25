@@ -7,7 +7,7 @@ import pytest
 
 from mesa import Agent, Model
 from mesa.agent import AgentSet
-from mesa.experimental.mesa_signals import ModelSignals
+from mesa.experimental.mesa_signals import ModelSignals, ObservableSignals
 from mesa.experimental.meta_agents import MembershipEdge, MembershipView, MetaAgents
 from mesa.experimental.meta_agents.meta_agent import _unique_id_sort_key
 
@@ -1011,3 +1011,35 @@ def test_user_agent_removed_observer_is_notified_once():
     assert observer.seen[0][0] is member
     assert observer.seen[0][1] == set()
     assert group in model.agents
+
+
+def test_meta_method_handlers_can_observe_and_unobserve():
+    """Each team subscribed with a meta method is called once per signal.
+
+    Subscribing the same team again changes nothing, and unobserving it
+    removes only that team, as with a normal bound method handler.
+    """
+    calls = []
+
+    def on_time(self, message):
+        calls.append(self.name)
+
+    model = Model(rng=42)
+    meta_agents = MetaAgents(model)
+    teams = [
+        meta_agents.create(
+            f"Team{i}", [Agent(model)], meta_methods={"on_time": on_time}
+        )
+        for i in range(5)
+    ]
+    for team in teams:
+        model.observe("time", ObservableSignals.CHANGED, team.on_time)
+    model.observe("time", ObservableSignals.CHANGED, teams[0].on_time)
+
+    model.run_for(1)
+    assert calls == [f"Team{i}" for i in range(5)]
+
+    calls.clear()
+    model.unobserve("time", ObservableSignals.CHANGED, teams[0].on_time)
+    model.run_for(1)
+    assert calls == [f"Team{i}" for i in range(1, 5)]
